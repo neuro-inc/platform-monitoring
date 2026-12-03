@@ -1210,17 +1210,16 @@ async def _check_any_permission(
 
     user_name = await check_authorized(request)
     try:
-        if any(
-            "?" in permission.uri or "#" in permission.uri for permission in permissions
-        ):
-            msg = "Permission URIs must not contain a query or fragment."
-            raise ValueError(msg)
         candidates = [
-            AdminPermission(permission.uri, permission.action)
+            AdminPermission.from_raw_uri(permission.uri, permission.action)
             for permission in permissions
         ]
-        missing = await admin_client.get_missing_user_permissions(user_name, candidates)
-    except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        missing = (
+            await admin_client.get_missing_required_permissions(user_name, [candidates])
+            if candidates
+            else []
+        )
+    except (ClientError, TimeoutError, ValueError) as exc:
         status = exc.status if isinstance(exc, ClientResponseError) else None
         logger.warning(
             "Admin could not evaluate permissions (%s, HTTP status %s)",
@@ -1229,7 +1228,7 @@ async def _check_any_permission(
         )
         raise HTTPBadGateway() from exc
 
-    if all(candidate in missing for candidate in candidates):
+    if not candidates or missing:
         payload = {"missing": [_permission_to_primitive(p) for p in permissions]}
         raise HTTPForbidden(text=json.dumps(payload), content_type="application/json")
 
