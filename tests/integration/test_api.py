@@ -4,9 +4,7 @@ import logging
 import re
 import shlex
 import signal
-import subprocess
 import textwrap
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,7 +19,6 @@ import pytest_asyncio
 from aiohttp import WSServerHandshakeError
 from aiohttp.web import HTTPOk
 from aiohttp.web_exceptions import (
-    HTTPAccepted,
     HTTPBadRequest,
     HTTPForbidden,
     HTTPNoContent,
@@ -60,6 +57,7 @@ from platform_monitoring.kube_client import get_pod, wait_pod_is_running
 from .conftest import ApiAddress, create_local_app_server, random_str
 from .conftest_admin import ProjectUser
 from .conftest_kube import wait_pod_is_terminated
+from .jobs_client import JobsClient, PlatformApiEndpoints
 
 
 logger = logging.getLogger(__name__)
@@ -206,26 +204,6 @@ class AppsMonitoringApiEndpoints:
         return self.endpoint / app_id / "containers"
 
 
-@dataclass(frozen=True)
-class PlatformApiEndpoints:
-    url: URL
-
-    @property
-    def api_v1_endpoint(self) -> URL:
-        return self.url / "api/v1"
-
-    @property
-    def platform_config_url(self) -> URL:
-        return self.api_v1_endpoint / "config"
-
-    @property
-    def jobs_base_url(self) -> URL:
-        return self.api_v1_endpoint / "jobs"
-
-    def generate_job_url(self, job_id: str) -> URL:
-        return self.jobs_base_url / job_id
-
-
 @pytest.fixture
 async def monitoring_api(config: Config) -> AsyncIterator[MonitoringApiEndpoints]:
     app = await create_app(config)
@@ -263,126 +241,6 @@ def platform_api(
     platform_api_config: PlatformApiConfig,
 ) -> PlatformApiEndpoints:
     return PlatformApiEndpoints(url=platform_api_config.url)
-
-
-def _kubectl(*args: str) -> str:
-    result = subprocess.run(
-        ("kubectl", *args), capture_output=True, text=True, timeout=60, check=False
-    )
-    return result.stdout + result.stderr
-
-
-def _dump_job_state(namespace: str | None) -> None:
-    commands: list[tuple[str, ...]] = [
-        ("-n", "default", "get", "pods", "-o", "wide"),
-        ("-n", "default", "logs", "-l", "service=platformapi", "--tail=500"),
-        ("-n", "default", "logs", "-l", "service=platformapi-poller", "--tail=-1"),
-    ]
-    if namespace:
-        commands = [
-            ("-n", namespace, "get", "pods", "-o", "wide"),
-            ("-n", namespace, "get", "events", "--sort-by=.lastTimestamp"),
-            ("-n", namespace, "describe", "pods"),
-            *commands,
-        ]
-    for args in commands:
-        logger.error("$ kubectl %s\n%s", " ".join(args), _kubectl(*args))
-
-
-class JobsClient:
-    def __init__(
-        self,
-        platform_api: PlatformApiEndpoints,
-        client: aiohttp.ClientSession,
-        user: ProjectUser,
-    ) -> None:
-        self._platform_api = platform_api
-        self._client = client
-        self._user = user
-
-    @property
-    def user(self) -> ProjectUser:
-        return self._user
-
-    @property
-    def headers(self) -> dict[str, str]:
-        return self._user.headers
-
-    async def get_job_by_id(self, job_id: str) -> dict[str, Any]:
-        url = self._platform_api.generate_job_url(job_id)
-        async with self._client.get(url, headers=self.headers) as response:
-            response_text = await response.text()
-            assert response.status == HTTPOk.status_code, response_text
-            return await response.json()
-
-    async def get_job_materialized_by_id(
-        self,
-        job_id: str,
-    ) -> bool:
-        url = self._platform_api.generate_job_url(job_id).with_query(
-            _tests_check_materialized="True"
-        )
-        async with self._client.get(url, headers=self.headers) as response:
-            response_text = await response.text()
-            assert response.status == HTTPOk.status_code, response_text
-            return (await response.json())["materialized"]
-
-    async def run_job(self, job_submit: dict[str, Any]) -> tuple[str, str]:
-        headers = self.headers
-        url = self._platform_api.jobs_base_url
-        job_submit["cluster_name"] = self._user.cluster_name
-        job_submit["org_name"] = self._user.org_name
-        job_submit["project_name"] = self._user.project_name
-        async with self._client.post(url, headers=headers, json=job_submit) as response:
-            assert response.status == HTTPAccepted.status_code, await response.text()
-            result = await response.json()
-            assert result["status"] in ["pending"]
-            job_id = result["id"]
-            if "name" in job_submit:
-                assert result["name"] == job_submit["name"]
-            namespace = result["namespace"]
-        return job_id, namespace
-
-    async def long_polling_by_job_id(
-        self, job_id: str, status: str, interval_s: float = 0.5, max_time: float = 180
-    ) -> dict[str, Any]:
-        t0 = time.monotonic()
-        while True:
-            response = await self.get_job_by_id(job_id)
-            if response["status"] == status:
-                return response
-            await asyncio.sleep(max(interval_s, time.monotonic() - t0))
-            current_time = time.monotonic() - t0
-            if current_time > max_time:
-                _dump_job_state(response.get("namespace"))
-                pytest.fail(f"too long: {current_time:.3f} sec; resp: {response}")
-            interval_s *= 1.5
-
-    async def wait_job_dematerialized(
-        self, job_id: str, interval_s: float = 0.5, max_time: float = 300
-    ) -> None:
-        t0 = time.monotonic()
-        while True:
-            is_materialized = await self.get_job_materialized_by_id(job_id)
-            if not is_materialized:
-                return
-            await asyncio.sleep(max(interval_s, time.monotonic() - t0))
-            current_time = time.monotonic() - t0
-            if current_time > max_time:
-                pytest.fail(f"too long: {current_time:.3f} sec;")
-            interval_s *= 1.5
-
-    async def delete_job(self, job_id: str, *, assert_success: bool = True) -> None:
-        url = self._platform_api.generate_job_url(job_id)
-        async with self._client.delete(url, headers=self.headers) as response:
-            if assert_success:
-                assert response.status == HTTPNoContent.status_code
-
-    async def drop_job(self, job_id: str, *, assert_success: bool = True) -> None:
-        url = self._platform_api.generate_job_url(job_id) / "drop"
-        async with self._client.post(url, headers=self.headers) as response:
-            if assert_success:
-                assert response.status == HTTPNoContent.status_code
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from apolo_apps_client import AppsClientConfig
+from neuro_admin_client import parse_admin_base_url
 from yarl import URL
 
 
@@ -22,6 +23,15 @@ class PlatformApiConfig:
 class PlatformAuthConfig:
     url: URL | None
     token: str = field(repr=False)
+    admin_url: URL | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.admin_url is None:
+            return
+        parse_admin_base_url(self.admin_url)
+        if not self.url:
+            msg = "Platform Auth URL is required with a Platform Admin URL."
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)

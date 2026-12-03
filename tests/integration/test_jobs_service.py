@@ -1,27 +1,14 @@
 import asyncio
-import contextlib
 import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from pathlib import Path
-from tempfile import mktemp
-from typing import Any
 
+import aiohttp
 import pytest
-from apolo_api_client import ApiClient
+from apolo_api_client import ApiClient, Job, JobStatus
 from apolo_kube_client import KubeClientSelector
-from apolo_sdk import (
-    Client as JobsClient,
-    Container as JobContainer,
-    Factory as ClientFactory,
-    IllegalArgumentError,
-    JobDescription as Job,
-    JobStatus,
-    Resources,
-)
 from neuro_config_client import ConfigClient
-from yarl import URL
 
 from platform_monitoring.api import create_platform_api_client
 from platform_monitoring.config import PlatformApiConfig
@@ -29,55 +16,33 @@ from platform_monitoring.container_runtime_client import ContainerRuntimeClientR
 from platform_monitoring.jobs_service import JobException, JobsService
 
 from .conftest_admin import ProjectUser
+from .jobs_client import JobsClient, PlatformApiEndpoints
 
 
-# arguments: (image, command, resources)
-JobFactory = Callable[..., Awaitable[Job]]
-
-
-@contextlib.asynccontextmanager
-async def create_apolo_client(
-    url: URL, *, user: ProjectUser
-) -> AsyncIterator[JobsClient]:
-    config_path = Path(mktemp())
-    client_factory = ClientFactory(config_path)
-    await client_factory.login_with_token(url=url / "api/v1", token=user.token)
-    client = None
-    try:
-        client = await client_factory.get()
-        await client.config.switch_org(user.org_name)
-        await client.config.switch_project(user.project_name)
-
-        yield client
-    finally:
-        if client:
-            await client.close()
+JobFactory = Callable[[str, str | None, int], Awaitable[Job]]
 
 
 @pytest.fixture
 async def job_factory(
-    apolo_client: JobsClient,
+    jobs_client: JobsClient, platform_api_client: ApiClient
 ) -> AsyncIterator[JobFactory]:
-    jobs = []
+    job_ids: list[str] = []
 
-    async def _factory(
-        image: str, command: str | None, resources: Resources, *, tty: bool = False
-    ) -> Job:
-        container = JobContainer(
-            image=apolo_client.parse.remote_image(image),
-            command=command,
-            resources=resources,
-            tty=tty,
-        )
-        job = await apolo_client.jobs.run(container)
-        jobs.append(job)
-        return job
+    async def _factory(image: str, command: str | None, memory: int) -> Job:
+        container = {
+            "image": image,
+            "resources": {"cpu": 0.1, "memory": memory, "shm": False},
+        }
+        if command is not None:
+            container["command"] = command
+        job_id, _ = await jobs_client.run_job({"container": container})
+        job_ids.append(job_id)
+        return await platform_api_client.get_job(job_id)
 
     yield _factory
 
-    for job in jobs:
-        with contextlib.suppress(IllegalArgumentError):  # Ignore if job was dropped
-            await apolo_client.jobs.kill(job.id)
+    for job_id in job_ids:
+        await jobs_client.delete_job(job_id, missing_ok=True)
 
 
 @pytest.mark.usefixtures("cluster_name")
@@ -95,13 +60,13 @@ class TestJobsService:
         return str(uuid.uuid4())[:8]
 
     @pytest.fixture
-    async def apolo_client(
-        self, platform_api_config: PlatformApiConfig, regular_user1: ProjectUser
-    ) -> AsyncIterator[JobsClient]:
-        async with create_apolo_client(
-            platform_api_config.url, user=regular_user1
-        ) as client:
-            yield client
+    def jobs_client(
+        self,
+        platform_api_config: PlatformApiConfig,
+        client: aiohttp.ClientSession,
+        user: ProjectUser,
+    ) -> JobsClient:
+        return JobsClient(PlatformApiEndpoints(platform_api_config.url), client, user)
 
     @pytest.fixture
     async def platform_api_client(
@@ -132,75 +97,39 @@ class TestJobsService:
     async def wait_for_job(
         self,
         job: Job,
-        apolo_client: JobsClient,
-        condition: Callable[[Job], bool],
+        platform_api_client: ApiClient,
+        status: JobStatus,
+        *,
         timeout_s: float = 300.0,
-        interval_s: float = 1.0,
     ) -> None:
         try:
             async with asyncio.timeout(timeout_s):
                 while True:
-                    job = await apolo_client.jobs.status(job.id)
-                    if condition(job):
+                    job = await platform_api_client.get_job(job.id)
+                    if job.status == status:
                         return
-                    await asyncio.sleep(interval_s)
+                    if job.status.is_finished:
+                        pytest.fail(
+                            f"Job {job.id} finished with status {job.status.value}"
+                        )
+                    await asyncio.sleep(1)
         except TimeoutError:
-            pytest.fail(f"Job '{job.id}' has not reached the condition")
-
-    async def wait_for_job_running(
-        self,
-        job: Job,
-        apolo_client: JobsClient,
-        *args: Any,
-        **kwargs: Any,
-    ) -> None:
-        def _condition(job: Job) -> bool:
-            if job.status in (JobStatus.SUCCEEDED, JobStatus.FAILED):
-                pytest.fail(f"Job '{job.id} has completed'")
-            if job.status == JobStatus.CANCELLED:
-                pytest.fail(f"Job '{job.id} has been cancelled'")
-            return job.status == JobStatus.RUNNING
-
-        await self.wait_for_job(job, apolo_client, _condition, *args, **kwargs)
-
-    async def wait_for_job_succeeded(
-        self,
-        job: Job,
-        apolo_client: JobsClient,
-        *args: Any,
-        **kwargs: Any,
-    ) -> None:
-        def _condition(job: Job) -> bool:
-            if job.status == JobStatus.FAILED:
-                pytest.fail(f"Job '{job.id} has failed'")
-            if job.status == JobStatus.CANCELLED:
-                pytest.fail(f"Job '{job.id} has been cancelled'")
-            return job.status == JobStatus.SUCCEEDED
-
-        await self.wait_for_job(job, apolo_client, _condition, *args, **kwargs)
+            pytest.fail(f"Job {job.id} did not reach status {status.value}")
 
     async def test_save_ok(
         self,
         job_factory: JobFactory,
-        apolo_client: JobsClient,
+        platform_api_client: ApiClient,
         jobs_service: JobsService,
         user: ProjectUser,
         registry_host: str,
         image_tag: str,
     ) -> None:
-        resources = Resources(
-            memory=32 * 1024**2,
-            cpu=0.1,
-            shm=False,
-            nvidia_gpu=None,
-            nvidia_gpu_model=None,
-            tpu_type=None,
-            tpu_software_version=None,
-        )
+        memory = 32 * 1024**2
         job = await job_factory(
-            "alpine:latest", "sh -c 'echo -n 123 > /test; sleep 15'", resources
+            "alpine:latest", "sh -c 'echo -n 123 > /test; sleep 15'", memory
         )
-        await self.wait_for_job_running(job, apolo_client)
+        await self.wait_for_job(job, platform_api_client, JobStatus.RUNNING)
 
         image = (
             f"{registry_host}/{user.org_name}/{user.project_name}/alpine:{image_tag}"
@@ -211,34 +140,28 @@ class TestJobsService:
                 pass
 
         new_job = await job_factory(
-            image, 'sh -c \'[ "$(cat /test)" = "123" ]\'', resources
+            image, 'sh -c \'[ "$(cat /test)" = "123" ]\'', memory
         )
-        await self.wait_for_job_succeeded(new_job, apolo_client, timeout_s=60.0)
+        await self.wait_for_job(
+            new_job, platform_api_client, JobStatus.SUCCEEDED, timeout_s=60.0
+        )
 
     async def test_save_no_tag(
         self,
         job_factory: JobFactory,
-        apolo_client: JobsClient,
+        platform_api_client: ApiClient,
         jobs_service: JobsService,
         user: ProjectUser,
         registry_host: str,
         image_tag: str,
     ) -> None:
-        resources = Resources(
-            memory=32 * 1024**2,
-            cpu=0.1,
-            shm=False,
-            nvidia_gpu=None,
-            nvidia_gpu_model=None,
-            tpu_type=None,
-            tpu_software_version=None,
-        )
+        memory = 32 * 1024**2
         job = await job_factory(
             "alpine:latest",
             f"sh -c 'echo -n {image_tag} > /test; sleep 15'",
-            resources,
+            memory,
         )
-        await self.wait_for_job_running(job, apolo_client)
+        await self.wait_for_job(job, platform_api_client, JobStatus.RUNNING)
 
         image = f"{registry_host}/{user.org_name}/{user.project_name}/alpine"
 
@@ -258,22 +181,13 @@ class TestJobsService:
     async def test_save_pending_job(
         self,
         job_factory: JobFactory,
-        apolo_client: JobsClient,
         jobs_service: JobsService,
         user: ProjectUser,
         registry_host: str,
         image_tag: str,
     ) -> None:
-        resources = Resources(
-            memory=2**60,
-            cpu=0.1,
-            shm=False,
-            nvidia_gpu=None,
-            nvidia_gpu_model=None,
-            tpu_type=None,
-            tpu_software_version=None,
-        )
-        job = await job_factory("alpine:latest", None, resources)
+        memory = 2**60
+        job = await job_factory("alpine:latest", None, memory)
 
         image = (
             f"{registry_host}/{user.org_name}/{user.project_name}/alpine:{image_tag}"
@@ -287,22 +201,14 @@ class TestJobsService:
     async def test_save_push_failure(
         self,
         job_factory: JobFactory,
-        apolo_client: JobsClient,
+        platform_api_client: ApiClient,
         jobs_service: JobsService,
         user: ProjectUser,
         image_tag: str,
     ) -> None:
-        resources = Resources(
-            memory=32 * 1024**2,
-            cpu=0.1,
-            shm=False,
-            nvidia_gpu=None,
-            nvidia_gpu_model=None,
-            tpu_type=None,
-            tpu_software_version=None,
-        )
-        job = await job_factory("alpine:latest", "sh -c 'sleep 300'", resources)
-        await self.wait_for_job_running(job, apolo_client)
+        memory = 32 * 1024**2
+        job = await job_factory("alpine:latest", "sh -c 'sleep 300'", memory)
+        await self.wait_for_job(job, platform_api_client, JobStatus.RUNNING)
 
         registry_host = "unknown:5000"
         image = (
@@ -329,22 +235,14 @@ class TestJobsService:
     async def test_save_commit_fails_with_exception(
         self,
         job_factory: JobFactory,
-        apolo_client: JobsClient,
+        platform_api_client: ApiClient,
         jobs_service: JobsService,
         user: ProjectUser,
         image_tag: str,
     ) -> None:
-        resources = Resources(
-            memory=32 * 1024**2,
-            cpu=0.1,
-            shm=False,
-            nvidia_gpu=None,
-            nvidia_gpu_model=None,
-            tpu_type=None,
-            tpu_software_version=None,
-        )
-        job = await job_factory("alpine:latest", "sh -c 'sleep 300'", resources)
-        await self.wait_for_job_running(job, apolo_client)
+        memory = 32 * 1024**2
+        job = await job_factory("alpine:latest", "sh -c 'sleep 300'", memory)
+        await self.wait_for_job(job, platform_api_client, JobStatus.RUNNING)
 
         registry_host = "localhost:5000"
         image = (

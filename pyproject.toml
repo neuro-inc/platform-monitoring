@@ -18,7 +18,7 @@ classifiers = [
 dynamic = ["version"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "aiobotocore==3.9.2",
+    "aiobotocore==3.10.0",
     "aiohttp[speedups]>=3.14.5,<4.0.0",
     "aioitertools==0.12.0",
     "apolo-api-client (>=25.6,<27.0)",
@@ -26,6 +26,7 @@ dependencies = [
     "docker-image-py>=0.1.13,<1.0.0",
     "elasticsearch<8.0.0",
     "iso8601==2.1.0",
+    "neuro-admin-client==26.12.3",
     "neuro-auth-client==25.8.2",
     "neuro-config-client==26.3.1",
     "neuro-logging>=26.9,<27.0",
@@ -58,7 +59,6 @@ vcs = "git"
 optional = true
 
 [tool.poetry.group.dev.dependencies]
-apolo-sdk = "26.11.2"
 mypy = "2.4.1"
 pre-commit = "4.7.0"
 pytest = "9.2.0"

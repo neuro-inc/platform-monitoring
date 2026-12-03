@@ -27,6 +27,8 @@ platform:
   apiUrl: https://api.apolo.us
   appsUrl: https://api.apolo.us
   authUrl: https://api.apolo.us
+  # Set the Admin URL to evaluate permissions through Platform Admin.
+  adminUrl: ""
   configUrl: https://api.apolo.us
   registryUrl: ""
   token: {}
