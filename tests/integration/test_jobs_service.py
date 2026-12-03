@@ -16,7 +16,7 @@ from platform_monitoring.container_runtime_client import ContainerRuntimeClientR
 from platform_monitoring.jobs_service import JobException, JobsService
 
 from .conftest_admin import ProjectUser
-from .test_api import JobsClient, PlatformApiEndpoints
+from .jobs_client import JobsClient, PlatformApiEndpoints
 
 
 JobFactory = Callable[[str, str | None, int], Awaitable[Job]]
@@ -42,7 +42,7 @@ async def job_factory(
     yield _factory
 
     for job_id in job_ids:
-        await jobs_client.delete_job(job_id)
+        await jobs_client.delete_job(job_id, missing_ok=True)
 
 
 @pytest.mark.usefixtures("cluster_name")
