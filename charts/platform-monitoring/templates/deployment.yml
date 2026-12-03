@@ -71,6 +71,10 @@ spec:
           {{- else if eq .Values.logs.persistence.type "loki" }}
           {{- include "platformMonitoring.env.loki" . | indent 10 }}
           {{- end }}
+          {{- with .Values.platform.adminUrl }}
+          - name: NP_MONITORING_PLATFORM_ADMIN_URL
+            value: {{ . | quote }}
+          {{- end }}
         volumeMounts:
           {{- include "platformMonitoring.volumeMounts.common" . | nindent 10 }}
       {{- if .Values.securityContext.enabled }}

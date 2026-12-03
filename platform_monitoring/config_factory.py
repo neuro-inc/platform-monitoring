@@ -76,7 +76,13 @@ class EnvironConfigFactory:
     def _create_platform_auth(self) -> PlatformAuthConfig:
         url = self._get_url("NP_MONITORING_PLATFORM_AUTH_URL")
         token = self._environ["NP_MONITORING_PLATFORM_AUTH_TOKEN"]
-        return PlatformAuthConfig(url=url, token=token)
+        admin_url_value = self._environ.get("NP_MONITORING_PLATFORM_ADMIN_URL", "")
+        try:
+            admin_url = URL(admin_url_value) if admin_url_value else None
+        except ValueError:
+            msg = "Platform Admin URL is invalid."
+            raise ValueError(msg) from None
+        return PlatformAuthConfig(url=url, token=token, admin_url=admin_url)
 
     def _create_platform_apps_config(self) -> AppsClientConfig:
         url = self._environ["NP_MONITORING_PLATFORM_APPS_URL"]

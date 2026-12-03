@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from typing import Any
 
@@ -12,10 +12,12 @@ import aiohttp.hdrs
 import aiohttp.web
 from aiobotocore.client import AioBaseClient
 from aiobotocore.config import AioConfig
-from aiohttp import WSCloseCode
+from aiohttp import ClientError, ClientResponseError, WSCloseCode
 from aiohttp.client_ws import ClientWebSocketResponse
 from aiohttp.web import (
+    HTTPBadGateway,
     HTTPBadRequest,
+    HTTPForbidden,
     HTTPInternalServerError,
     HTTPNotFound,
     Request,
@@ -25,6 +27,7 @@ from aiohttp.web import (
     json_response,
     middleware,
 )
+from aiohttp_security import check_authorized
 from apolo_api_client import ApiClient, Job
 from apolo_apps_client import (
     AppInstance,
@@ -38,6 +41,7 @@ from apolo_kube_client import (
     KubeConfig as ApoloKubeConfig,
 )
 from elasticsearch import AsyncElasticsearch
+from neuro_admin_client import AdminClient, Permission as AdminPermission
 from neuro_auth_client import AuthClient, Permission, check_permissions
 from neuro_auth_client.security import AuthScheme, setup_security
 from neuro_config_client import ConfigClient
@@ -94,6 +98,7 @@ K8S_LABEL_APOLO_APP_INSTANCE_NAME = "platform.apolo.us/app-instance-name"
 
 
 CONFIG_KEY = aiohttp.web.AppKey("config", Config)
+ADMIN_CLIENT_KEY = aiohttp.web.AppKey("admin_client", AdminClient)
 KUBE_CLIENT_SELECTOR = aiohttp.web.AppKey("apolo_kube_client", KubeClientSelector)
 LOKI_CLIENT_KEY = aiohttp.web.AppKey("loki_client", LokiClient)
 JOBS_SERVICE_KEY = aiohttp.web.AppKey("jobs_service", JobsService)
@@ -179,7 +184,7 @@ class MonitoringApiHandler:
                 uri=f"cluster://{self._config.cluster_name}/access", action="read"
             ),
         ]
-        await check_permissions(request, [permissions])
+        await _check_any_permission(request, permissions)
         result = await self._jobs_service.get_available_jobs_counts()
         return json_response(result)
 
@@ -344,7 +349,7 @@ class MonitoringApiHandler:
                 )
             )
         logger.info("Checking whether %r has %r", user, permissions)
-        await check_permissions(request, [permissions])
+        await _check_any_permission(request, permissions)
         return job
 
     async def _get_job_telemetry(self, job: Job) -> Telemetry:
@@ -1073,6 +1078,13 @@ async def create_app(config: Config) -> aiohttp.web.Application:
                 app=app, auth_client=auth_client, auth_scheme=AuthScheme.BEARER
             )
 
+            if (admin_url := config.platform_auth.admin_url) is not None:
+                app[ADMIN_CLIENT_KEY] = await exit_stack.enter_async_context(
+                    AdminClient(
+                        base_url=admin_url, service_token=config.platform_auth.token
+                    )
+                )
+
             es_client: AsyncElasticsearch | None = None
             if config.elasticsearch:
                 logger.info("Initializing Elasticsearch client")
@@ -1186,6 +1198,40 @@ def main() -> None:  # pragma: no coverage
     aiohttp.web.run_app(
         create_app(config), host=config.server.host, port=config.server.port
     )
+
+
+async def _check_any_permission(
+    request: Request, permissions: Sequence[Permission]
+) -> None:
+    admin_client = request.config_dict.get(ADMIN_CLIENT_KEY)
+    if admin_client is None:
+        await check_permissions(request, [permissions])
+        return
+
+    user_name = await check_authorized(request)
+    try:
+        if any(
+            "?" in permission.uri or "#" in permission.uri for permission in permissions
+        ):
+            msg = "Permission URIs must not contain a query or fragment."
+            raise ValueError(msg)
+        candidates = [
+            AdminPermission(permission.uri, permission.action)
+            for permission in permissions
+        ]
+        missing = await admin_client.get_missing_user_permissions(user_name, candidates)
+    except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        status = exc.status if isinstance(exc, ClientResponseError) else None
+        logger.warning(
+            "Admin could not evaluate permissions (%s, HTTP status %s)",
+            type(exc).__name__,
+            status,
+        )
+        raise HTTPBadGateway() from exc
+
+    if all(candidate in missing for candidate in candidates):
+        payload = {"missing": [_permission_to_primitive(p) for p in permissions]}
+        raise HTTPForbidden(text=json.dumps(payload), content_type="application/json")
 
 
 def _permission_to_primitive(perm: Permission) -> dict[str, str]:

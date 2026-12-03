@@ -122,6 +122,43 @@ def test_create_without_auth_url(environ: dict[str, Any]) -> None:
     assert config.platform_auth.url is None
 
 
+@pytest.mark.parametrize("admin_url", ["", "http://platform-admin:8080/apis/admin/v1"])
+def test_create_admin_url(environ: dict[str, Any], admin_url: str) -> None:
+    environ["NP_MONITORING_PLATFORM_ADMIN_URL"] = admin_url
+
+    config = EnvironConfigFactory(environ).create()
+
+    assert config.platform_auth.admin_url == (URL(admin_url) if admin_url else None)
+
+
+@pytest.mark.parametrize(
+    "admin_url",
+    [
+        "/admin",
+        "https://name:secret@example.com",
+        "https://:secret@example.com",
+        "https://[invalid",
+    ],
+)
+def test_create_rejects_invalid_admin_url(
+    environ: dict[str, Any], admin_url: str
+) -> None:
+    environ["NP_MONITORING_PLATFORM_ADMIN_URL"] = admin_url
+
+    with pytest.raises(ValueError, match="^Platform Admin URL") as error:
+        EnvironConfigFactory(environ).create()
+
+    assert admin_url not in str(error.value)
+
+
+def test_create_admin_url_requires_auth(environ: dict[str, Any]) -> None:
+    environ["NP_MONITORING_PLATFORM_AUTH_URL"] = "-"
+    environ["NP_MONITORING_PLATFORM_ADMIN_URL"] = "http://platform-admin"
+
+    with pytest.raises(ValueError, match="Platform Auth URL is required"):
+        EnvironConfigFactory(environ).create()
+
+
 def test_create_with_kubernetes_labels(environ: dict[str, Any]) -> None:
     environ["NP_MONITORING_NODE_LABEL_NODE_POOL"] = "node-pool"
 

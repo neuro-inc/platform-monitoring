@@ -22,6 +22,28 @@ class PlatformApiConfig:
 class PlatformAuthConfig:
     url: URL | None
     token: str = field(repr=False)
+    admin_url: URL | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.admin_url is None:
+            return
+        url = self.admin_url
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.host
+            or url.raw_user is not None
+            or url.raw_password is not None
+            or url.raw_query_string
+            or url.raw_fragment
+        ):
+            msg = (
+                "Platform Admin URL must be an HTTP(S) URL without credentials, "
+                "a query, or a fragment."
+            )
+            raise ValueError(msg)
+        if not self.url:
+            msg = "Platform Auth URL is required with a Platform Admin URL."
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)
