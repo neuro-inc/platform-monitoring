@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from apolo_apps_client import AppsClientConfig
+from neuro_admin_client import parse_admin_base_url
 from yarl import URL
 
 from .config import (
@@ -77,11 +78,7 @@ class EnvironConfigFactory:
         url = self._get_url("NP_MONITORING_PLATFORM_AUTH_URL")
         token = self._environ["NP_MONITORING_PLATFORM_AUTH_TOKEN"]
         admin_url_value = self._environ.get("NP_MONITORING_PLATFORM_ADMIN_URL", "")
-        try:
-            admin_url = URL(admin_url_value) if admin_url_value else None
-        except ValueError:
-            msg = "Platform Admin URL is invalid."
-            raise ValueError(msg) from None
+        admin_url = parse_admin_base_url(admin_url_value) if admin_url_value else None
         return PlatformAuthConfig(url=url, token=token, admin_url=admin_url)
 
     def _create_platform_apps_config(self) -> AppsClientConfig:

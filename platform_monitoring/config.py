@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from apolo_apps_client import AppsClientConfig
+from neuro_admin_client import parse_admin_base_url
 from yarl import URL
 
 
@@ -27,20 +28,7 @@ class PlatformAuthConfig:
     def __post_init__(self) -> None:
         if self.admin_url is None:
             return
-        url = self.admin_url
-        if (
-            url.scheme not in {"http", "https"}
-            or not url.host
-            or url.raw_user is not None
-            or url.raw_password is not None
-            or url.raw_query_string
-            or url.raw_fragment
-        ):
-            msg = (
-                "Platform Admin URL must be an HTTP(S) URL without credentials, "
-                "a query, or a fragment."
-            )
-            raise ValueError(msg)
+        parse_admin_base_url(self.admin_url)
         if not self.url:
             msg = "Platform Auth URL is required with a Platform Admin URL."
             raise ValueError(msg)
