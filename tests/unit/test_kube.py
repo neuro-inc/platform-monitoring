@@ -12,6 +12,7 @@ from apolo_kube_client import (
     V1NodeSystemInfo,
     V1ObjectMeta,
     V1Pod,
+    V1PodList,
     V1PodSpec,
     V1PodStatus,
     V1ResourceRequirements,
@@ -35,6 +36,40 @@ from platform_monitoring.logs import filter_out_rpc_error
 
 
 class TestPod:
+    def test_pod_level_resource_status(self) -> None:
+        response = V1PodList.model_validate(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "worker"},
+                        "spec": {
+                            "containers": [
+                                {
+                                    "name": "worker",
+                                    "resources": {
+                                        "requests": {"cpu": "100m", "memory": "50Mi"}
+                                    },
+                                }
+                            ]
+                        },
+                        "status": {
+                            "phase": "Running",
+                            "allocatedResources": {"cpu": "100m", "memory": "50Mi"},
+                            "resources": {
+                                "requests": {"cpu": "100m", "memory": "50Mi"},
+                                "limits": {"cpu": "1", "memory": "1Gi"},
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+
+        pod = Pod.from_model(response.items[0])
+
+        assert pod.status.is_running
+        assert pod.resource_requests == ContainerResources(cpu_m=100, memory=50 * 2**20)
+
     def test_no_node_name(self) -> None:
         pod = Pod.from_model(
             V1Pod(
