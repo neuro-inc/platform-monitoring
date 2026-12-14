@@ -22,7 +22,7 @@ dependencies = [
     "aiohttp[speedups]>=3.14.5,<4.0.0",
     "aioitertools==0.12.0",
     "apolo-api-client (>=25.6,<27.0)",
-    "cachetools>=5.5.2,<8.0.0",
+    "cachetools>=8.0.5,<9.0.0",
     "docker-image-py>=0.1.13,<1.0.0",
     "elasticsearch<8.0.0",
     "iso8601==2.1.0",
@@ -34,7 +34,7 @@ dependencies = [
     "trafaret==2.1.1",
     "uvloop==0.21.0",
     "apolo-apps-client==25.8.1",
-    "apolo-kube-client (>=25.12,<27.0)",
+    "apolo-kube-client (>=26.12.3,<27.0)",
     "tenacity (>=9.1.2,<10.0.0)",
 ]
 
