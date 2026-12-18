@@ -102,6 +102,8 @@ spec:
           value: postgresql://postgres:postgres@platformadmin-postgres:5432/postgres
         - name: NP_ADMIN_NOTIFICATIONS_URL
           value: http://platformnotifications:8080
+        - name: NP_ADMIN_CONSOLE_URL
+          value: https://console.example.com
         - name: NP_ADMIN_NOTIFICATIONS_TOKEN
           valueFrom:
             secretKeyRef:
