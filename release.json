@@ -1,0 +1,10 @@
+{
+  "source_revision": "64ff2876bb09ce2dccce474499b8e4ac41a72407",
+  "chart_version": "27.1.0-dev.53076784472",
+  "charts": [
+    {
+      "name": "platform-monitoring",
+      "sha256": "4aa26404191124b8a846cc6cc172f9966f54c76c88e6e6c8241600b65531f45b"
+    }
+  ]
+}

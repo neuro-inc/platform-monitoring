@@ -1,0 +1,54 @@
+{{- if .Values.ingress.enabled }}
+{{- $ingressApiIsStable := eq (include "k8s.ingress.isStable" .) "true" -}}
+apiVersion: {{ include "k8s.ingress.apiVersion" . }}
+kind: Ingress
+metadata:
+  name: {{ include "platformMonitoring.fullname" . }}
+  labels: {{ include "platformMonitoring.labels.standard" . | nindent 4 }}
+    service: platform-monitoring
+  annotations:
+    {{- if and (not $ingressApiIsStable) .Values.ingress.ingressClassName }}
+    kubernetes.io/ingress.class: {{ .Values.ingress.ingressClassName }}
+    {{- end }}
+{{- with .Values.ingress.annotations }}
+{{ toYaml . | indent 4 }}
+{{- end }}
+spec:
+  {{- if and $ingressApiIsStable .Values.ingress.ingressClassName }}
+  ingressClassName: {{ .Values.ingress.ingressClassName }}
+  {{- end }}
+  rules:
+  {{- range .Values.ingress.hosts }}
+  - host: {{ . | quote }}
+    http:
+      paths:
+      - path: /api/v1/jobs
+        {{- if $ingressApiIsStable }}
+        pathType: Prefix
+        {{- end }}
+        backend:
+          {{- if $ingressApiIsStable }}
+          service:
+            name: {{ include "platformMonitoring.fullname" $ }}
+            port:
+              name: http
+          {{- else }}
+          serviceName: {{ include "platformMonitoring.fullname" $ }}
+          servicePort: http
+          {{- end }}
+      - path: /api/v1/apps
+        {{- if $ingressApiIsStable }}
+        pathType: Prefix
+        {{- end }}
+        backend:
+          {{- if $ingressApiIsStable }}
+          service:
+            name: {{ include "platformMonitoring.fullname" $ }}
+            port:
+              name: http
+          {{- else }}
+          serviceName: {{ include "platformMonitoring.fullname" $ }}
+          servicePort: http
+          {{- end }}
+  {{- end }}
+{{- end }}
